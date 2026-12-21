@@ -955,7 +955,7 @@
     <div id="scan-toast">封印を登録しました</div>
 
     <div id="setup-screen" class="card">
-        <div class="version-tag">V23.2 新UI 11/17 14:08 辞書 12/21 11:00</div>
+        <div class="version-tag">V23.2 新UI 12/21 22:42 辞書 12/21 11:00</div>
         <input type="number" inputmode="numeric" id="staff-id" placeholder="社員番号（初回だけ入力・次回から自動）" oninput="s2StaffNote()">
         <div id="s2-staff-note" style="font-size:13px;color:#b45309;font-weight:bold;min-height:1em;"></div>
         <input type="number" inputmode="numeric" id="shop-id" placeholder="店舗番号 (2桁)" oninput="updateShopName()">
@@ -974,7 +974,7 @@
 
     <div id="main-app" style="display:none;">
         <div class="card">
-            <div class="version-tag">V23.2 新UI 11/17 14:08 辞書 12/21 11:00</div>
+            <div class="version-tag">V23.2 新UI 12/21 22:42 辞書 12/21 11:00</div>
 
             <div id="s2-main-shop" style="display:none;"></div>   <!-- ★ 点検スキャナー2 ① -->
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -1950,7 +1950,10 @@
             // ★ 20（2026-11-03）: 新台の②で ROM の照合が弱い（3 中位・4 不一致）時は確認を出し、OK タップで ROM① のキーボードを開く
             if (currentStep === 2 && inspectionMode !== 'seal' && typeof s2RomLevel === 'function') {
                 const lv = s2RomLevel(value);
-                if (lv >= 3) { try { s2ConfirmNote(lv === 3 ? "ROMの予測は確度が低いので、OKでキーボードを出します" : "ROMの実績も予測もありません。OKでキーボードを出します"); } catch (e) {} return false; }
+                // ★ 24（2026-12-21 竹内さんご指示「一致しない時は確認しないでキーボードを表示して良い」）:
+                //    キーボードを直接出せる状態（下の s2KbReady）なら確認を出さずに確定し、そのまま ROM① のキーボードを出す。
+                //    出せる状態でない時（アプリへ戻った直後 等）だけ、従来どおり確認を出して OK タップで出す。
+                if (lv >= 3 && !s2KbReady()) { try { s2ConfirmNote(lv === 3 ? "ROMの予測は確度が低いので、OKでキーボードを出します" : "ROMの実績も予測もありません。OKでキーボードを出します"); } catch (e) {} return false; }
             }
             // 文言は原本の工程名（status の titles: 「① 台番号スキャン」「② 主基板スキャン」「③ ROM入力」）に合わせる。
             // ③の案内は出さない: ROM欄の「過去取得済みのＲＯＭ番号を自動入力しております」（赤）／類似QRからの予測（紫）／
@@ -1963,6 +1966,50 @@
             try { saveState(); } catch (e) {}
             return true;
         }
+        // ---- ★ 24（2026-12-21）確認タップ無しでキーボードを出す為の「見えない入力欄」 ----
+        //   iPhone は、タップの中か、既に入力欄にカーソルが在る時にしか、キーボードを出さない。
+        //   そこで点検画面でのタップ（点検開始・ROM確定・封印登録 等）の度に、キーボードを出さない設定（inputmode="none"）の
+        //   見えない入力欄へカーソルを置いておく。②主基板を読んだ時、そこから ROM① へカーソルを移すので、タップ無しでキーボードが出る。
+        //   カーソルを置けていない時は s2KbReady() が false になり、従来どおり確認（OK タップ）へ回る。
+        function s2KbHolder() {
+            let h = document.getElementById('s2-kb-hold');
+            if (!h) {
+                h = document.createElement('input');
+                h.type = 'text'; h.id = 's2-kb-hold';
+                h.setAttribute('inputmode', 'none'); h.setAttribute('aria-hidden', 'true');
+                h.setAttribute('autocomplete', 'off'); h.setAttribute('autocorrect', 'off'); h.setAttribute('autocapitalize', 'off');
+                h.tabIndex = -1;
+                // 16px: iPhone が入力欄へ寄って拡大しない大きさ。画面の左上に 1px で固定＝カーソルを置いても画面が動かない
+                h.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;margin:0;font-size:16px;pointer-events:none;z-index:-1;';
+                document.body.appendChild(h);
+            }
+            return h;
+        }
+        function s2KbScreenOk() {
+            try {
+                const w = document.getElementById('reader-wrapper');
+                if (!w || w.offsetParent === null) return false;                      // 点検画面が出ていない
+                if (typeof isEditOpen === 'function' && isEditOpen()) return false;   // 修正画面
+                const ov = document.getElementById('confirm-overlay');
+                if (ov && ov.style.display === 'flex') return false;                  // 確認画面
+                return currentStep === 1 || currentStep === 2 || currentStep === 4;   // ③（ROM 入力中）は触らない
+            } catch (e) { return false; }
+        }
+        function s2KbArm() {
+            try {
+                if (!s2KbScreenOk()) return;
+                const a = document.activeElement;
+                if (a && a.id === 's2-kb-hold') return;
+                // 他の入力欄を使っている最中は奪わない（見えている入力欄だけ。③を抜けた後の ROM 欄は隠れているので対象外）
+                if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') && a.offsetParent !== null) return;
+                const h = s2KbHolder();
+                try { h.focus({ preventScroll: true }); } catch (e) { h.focus(); }
+            } catch (e) {}
+        }
+        function s2KbReady() {
+            try { const a = document.activeElement; return !!a && a.id === 's2-kb-hold'; } catch (e) { return false; }
+        }
+        document.addEventListener('click', s2KbArm, false);   // 各ボタンの処理が済んだ後（同じタップの中）で置く
         // 台番を確定した直後、同じ台番QRがまだカメラに写っていて②主基板として読まれるのを防ぐ
         function s2IsGhostOfMachineId(value) {
             return !!(currentData && currentData.machineId && value === currentData.machineId);
@@ -2022,6 +2069,69 @@
             } catch (e) {}
         }
         document.addEventListener('DOMContentLoaded', () => { s2Prewarm(); });
+        // ★ 25（2026-12-21 竹内さんご指示）今どの QR を読む工程かを、枠の色と大きな文字でハッキリ区別する
+        //   「台番号なのか基盤番号なのか画面が似ていて区別し難い、封印シールの時もパッと見では判らない。
+        //     フレームカラーを変更して各モードがハッキリ判るように文字表示して欲しい（今は文字が小さい）」
+        //   ① 台番号 = 青 ／ ② 主基板 = 橙 ／ ③ ROM入力 = 灰 ／ ④ 封印シール = 紫
+        //   ・カメラの上に、工程の色で塗った大きな帯（工程名 34px）を出す。④は読んだ枚数も出す
+        //   ・カメラの枠を同じ色の太枠（10px）にする。封印を読めた時の緑の点滅（S2-②）と重ならない様に、④は緑にしない
+        //   ・原本の小さな表示（#status）は帯と同じ内容なので隠す（中身の更新は原本のまま）
+        //   読取り・確定・保存の処理には触らない。表示だけ。
+        const S2_STEP_STYLE = {
+            1: { name: "① 台番号",     sub: "台番号の QR を読む",       color: "#1d4ed8" },
+            2: { name: "② 主基板",     sub: "主基板の QR を読む",       color: "#ea580c" },
+            3: { name: "③ ROM入力",    sub: "ロット№を入力",            color: "#475569" },
+            4: { name: "④ 封印シール", sub: "封印シールの QR を読む",   color: "#9333ea" }
+        };
+        (function () {
+            const css = `
+        #s2-step-band{border-radius:10px;padding:8px 10px;margin-bottom:8px;text-align:center;color:#fff;font-weight:bold;line-height:1.15;}
+        #s2-step-band .s2-step-name{display:block;font-size:34px;letter-spacing:1px;}
+        #s2-step-band .s2-step-sub{display:block;font-size:16px;font-weight:bold;margin-top:3px;opacity:.95;}
+        #reader-wrapper.s2-step-frame{border-width:10px;border-style:solid;}
+        `;
+            try { const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); } catch (e) {}
+        })();
+        function s2StepBand() {
+            try {
+                const st = S2_STEP_STYLE[currentStep];
+                const cont = document.getElementById('reader-container');
+                if (!st || !cont || !cont.parentNode) return;
+                let band = document.getElementById('s2-step-band');
+                if (!band) {
+                    band = document.createElement('div');
+                    band.id = 's2-step-band';
+                    band.innerHTML = '<span class="s2-step-name"></span><span class="s2-step-sub"></span>';
+                    cont.parentNode.insertBefore(band, cont);     // カメラの上（③はカメラが隠れるので、カメラの外に置く）
+                }
+                let sub = st.sub;
+                if (currentStep === 4) {
+                    const n = (currentData && currentData.seals) ? currentData.seals.length : 0;
+                    sub = "読んだ枚数 " + n + "枚";      // 1 行に収める（iPhone の幅で折り返さない）
+                }
+                if (typeof inspectionMode !== "undefined" && inspectionMode === 'seal') sub += "　🔧封印破損";
+                band.firstChild.innerText = st.name;
+                band.lastChild.innerText = sub;
+                band.style.background = st.color;
+                const w = document.getElementById('reader-wrapper');
+                if (w) { w.classList.add('s2-step-frame'); w.style.borderColor = st.color; }
+                const small = document.getElementById('status');
+                if (small) small.style.display = 'none';
+            } catch (e) {}
+        }
+        // 画面の描き直し（工程が変わった時）と、封印の枚数が変わった時に帯を合わせる
+        const s2OrigUpdateUI25 = updateUI;
+        updateUI = function () {
+            const r = s2OrigUpdateUI25.apply(this, arguments);
+            s2StepBand();
+            return r;
+        };
+        const s2OrigUpdateSealDisplay25 = updateSealDisplay;
+        updateSealDisplay = function () {
+            const r = s2OrigUpdateSealDisplay25.apply(this, arguments);
+            s2StepBand();
+            return r;
+        };
         // ★ V15.6: CSV保存後に開くSlack DMグループ
         const SLACK_TEAM_ID = "T02F4QUA74M";
         const SLACK_CHANNEL_ID = "C0BKHM4P7EC"; // ★ V16.1: 送信先DMグループ変更
@@ -5528,6 +5638,7 @@
         function isTyping() {
             const a = document.activeElement;
             if (!a) return false;
+            if (a.id === 's2-kb-hold') return false;   // ★ 竹内専用版 24: 見えない入力欄は入力中と見なさない
             if (a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') return true;
             if (a.tagName === 'INPUT') {
                 const t = (a.type || 'text').toLowerCase();
