@@ -955,7 +955,7 @@
     <div id="scan-toast">封印を登録しました</div>
 
     <div id="setup-screen" class="card">
-        <div class="version-tag">V23.2 新UI 12/23 17:09 辞書 12/25 11:00</div>
+        <div class="version-tag">V23.2 新UI 12/23 19:01 辞書 12/25 11:00</div>
         <input type="number" inputmode="numeric" id="staff-id" placeholder="社員番号（初回だけ入力・次回から自動）" oninput="s2StaffNote()">
         <div id="s2-staff-note" style="font-size:13px;color:#b45309;font-weight:bold;min-height:1em;"></div>
         <input type="number" inputmode="numeric" id="shop-id" placeholder="店舗番号 (2桁)" oninput="updateShopName()">
@@ -974,7 +974,7 @@
 
     <div id="main-app" style="display:none;">
         <div class="card">
-            <div class="version-tag">V23.2 新UI 12/23 17:09 辞書 12/25 11:00</div>
+            <div class="version-tag">V23.2 新UI 12/23 19:01 辞書 12/25 11:00</div>
 
             <div id="s2-main-shop" style="display:none;"></div>   <!-- ★ 点検スキャナー2 ① -->
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -2204,6 +2204,137 @@
             s2StepBand();
             return r;
         };
+        // ★ 27（2026-12-23 竹内さんご指示「宮崎さんが iPhone アプリにマクロSWを付けた、マネできるか？」）カメラ画面の「マクロ」スイッチ
+        //   元: 宮崎さんの原本 V28.6（自動マクロ）・V28.7（カメラ画面のトグル）。12/8 宮崎さん
+        //       「常にマクロ撮影に固定するスイッチを設置しました…読み取りがさらに爆速になりました」。作りはそのまま移した。
+        //   仕組み:
+        //     iPhone の Safari は、カメラ一覧に「背面トリプルカメラ」「背面デュアル広角カメラ」（複数レンズをまとめた仮想カメラ）を出す。
+        //     これを名指しで開くと、iPhone 純正カメラと同じく、近づいた時に自動で超広角（マクロ）へ切り替わり、近距離でピントが合う。
+        //     仮想カメラはズーム 1 倍＝超広角の画角になるので、ズーム 2 倍を掛けて普通の画角に戻す。
+        //     効くのは超広角でピントが合う機種（13 Pro 以降の Pro・16 以降の無印）。他の機種ではスイッチ自体を出さない。
+        //   原本との違い:
+        //     ・既定は OFF（今までと同じカメラ）。スイッチを ON にした時だけ切り替わり、端末が覚える。＝入れただけでは動きが変わらない
+        //     ・初期設定画面の選択欄（広く映す 等）は付けていない。スイッチだけ
+        //     ・修正画面のカメラは今までどおり
+        //   カメラの名前は許可の後でないと取れない → 1 回目は普通に開き、名前が取れたら仮想カメラで 1 回だけ開き直す。
+        //   仮想カメラで開けなかった時は、今までのカメラで開き直す（カメラ起動の中の処理。カスタマイズ適用.py 27）。
+        const S4_CAM_KEY = "cameraModeV1";            // "macro" | "normal"（既定）
+        const S4_TRIPLE_RE = /トリプル|Triple/i;
+        const S4_DUALWIDE_RE = /デュアル広角|Dual Wide/i;
+        let s4ReopenedOnce = false;                   // 名前が取れた後の開き直しは 1 回だけ（無限ループ防止）
+        let s4HasMacro = false;                       // この端末に自動マクロ用のカメラが在るか（カメラ起動の後に判る）
+        let s4Switching = false;                      // スイッチでカメラを切替中
+        // ライトの ON/OFF（applyConstraints）で、掛けたズームが元に戻らない様にする
+        //   ライト操作は {advanced:[{torch:…}]} だけを渡すので、ズームが外れる事がある → ズームを掛けた映像にだけ、ズームを足して渡す
+        const s4ZoomOf = new WeakMap();
+        try {
+            if (window.MediaStreamTrack && MediaStreamTrack.prototype.applyConstraints) {
+                const s4OrigApply = MediaStreamTrack.prototype.applyConstraints;
+                MediaStreamTrack.prototype.applyConstraints = function (c) {
+                    const z = s4ZoomOf.get(this);
+                    if (z && c && Array.isArray(c.advanced) && !c.advanced.some(a => a && ('zoom' in a))) {
+                        c = Object.assign({}, c, { advanced: c.advanced.map(a => Object.assign({ zoom: z }, a)) });
+                    }
+                    return s4OrigApply.call(this, c);
+                };
+            }
+        } catch (e) { console.warn("[27] applyConstraints の差し替え失敗", e); }
+        (function () {
+            const css = `
+        #s4-macro-tg{display:none;position:absolute;left:10px;bottom:76px;width:60px;height:auto;min-height:0;margin:0;padding:5px 0 6px;flex-direction:column;align-items:center;gap:3px;border:none;border-radius:14px;background:rgba(0,0,0,0.55);color:#fff;font-size:13px;font-weight:bold;line-height:1;z-index:100;touch-action:manipulation;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;}
+        #s4-macro-tg .s4-sw{position:relative;display:inline-block;width:34px;height:20px;border-radius:10px;background:#9ca3af;transition:background .2s;}
+        #s4-macro-tg .s4-knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.4);transition:left .2s;}
+        #s4-macro-tg.on .s4-sw{background:#34c759;}
+        #s4-macro-tg.on .s4-knob{left:16px;}
+        #s4-macro-tg.busy{opacity:.5;}
+        `;
+            try { const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); } catch (e) {}
+        })();
+        function s4CamPref() { try { return localStorage.getItem(S4_CAM_KEY) || "normal"; } catch (e) { return "normal"; } }
+        function s4MacroButton() {
+            let b = document.getElementById('s4-macro-tg');
+            if (!b) {
+                const w = document.getElementById('reader-wrapper');
+                if (!w) return null;
+                b = document.createElement('button');
+                b.id = 's4-macro-tg'; b.type = 'button';
+                b.setAttribute('role', 'switch'); b.setAttribute('aria-label', 'マクロ切替');
+                b.innerHTML = 'マクロ<span class="s4-sw"><span class="s4-knob"></span></span>';
+                b.addEventListener('click', function () { s4ToggleMacro(); });
+                w.appendChild(b);       // 左下のライトの真上（封印登録ボタン left:80px とは重ならない）
+            }
+            return b;
+        }
+        function s4UpdateMacroToggle() {
+            const b = s4MacroButton(); if (!b) return;
+            const on = s4CamPref() !== "normal";
+            b.style.display = s4HasMacro ? 'flex' : 'none';
+            b.classList.toggle('on', on);
+            b.classList.toggle('busy', s4Switching);
+            b.setAttribute('aria-checked', on ? 'true' : 'false');
+        }
+        // スイッチを押した → 設定を切り替えて、カメラを開き直す
+        async function s4ToggleMacro() {
+            if (s4Switching) return;                       // 切替中の連打は無視
+            const next = (s4CamPref() === "normal") ? "macro" : "normal";
+            try { localStorage.setItem(S4_CAM_KEY, next); } catch (e) {}
+            s4ReopenedOnce = false;
+            s4Switching = true; s4UpdateMacroToggle();
+            try {
+                await initScanner();
+                try { showScanToast(next === "macro" ? "マクロ ON（近づくと自動でピントが合います）" : "マクロ OFF（今までのカメラ）"); } catch (e) {}
+            } finally { s4Switching = false; s4UpdateMacroToggle(); }
+        }
+        // 自動マクロに使える仮想カメラを探す。戻り: deviceId（在る）／ ""（名前は取れたが無い＝非対応の機種）／ null（許可の前で名前が取れない）
+        async function s4FindMacroCamera() {
+            try {
+                if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return "";
+                const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+                if (!list.some(d => d.label)) return null;
+                const d = list.find(x => S4_TRIPLE_RE.test(x.label)) || list.find(x => S4_DUALWIDE_RE.test(x.label));
+                return d ? d.deviceId : "";
+            } catch (e) { console.warn("[27] カメラ一覧の取得失敗", e); return ""; }
+        }
+        // カメラを開く時の条件
+        async function s4VideoConstraints() {
+            if (s4CamPref() === "normal") return { facingMode: "environment" };
+            const id = await s4FindMacroCamera();
+            if (id) return { deviceId: { exact: id } };
+            return { facingMode: "environment" };
+        }
+        function s4Track(readerId) {
+            try {
+                const v = document.querySelector('#' + readerId + ' video');
+                const t = v && v.srcObject && v.srcObject.getVideoTracks ? v.srcObject.getVideoTracks()[0] : null;
+                return t || null;
+            } catch (e) { return null; }
+        }
+        // カメラが開いた後の仕上げ: ズーム 2 倍・スイッチの表示。開き直しが要る時は true を返す
+        async function s4AfterStart(readerId) {
+            const pref = s4CamPref();
+            const t = s4Track(readerId);
+            const label = t ? (t.label || "") : "";
+            const isVirtual = S4_TRIPLE_RE.test(label) || S4_DUALWIDE_RE.test(label);
+            // 許可の前で名前が取れず普通のカメラで開いた → 今なら名前が取れるので、仮想カメラが在れば 1 回だけ開き直す
+            if (pref !== "normal" && !isVirtual && !s4ReopenedOnce) {
+                const id = await s4FindMacroCamera();
+                if (id) { s4ReopenedOnce = true; console.log("[27] 自動マクロのカメラで開き直します"); return true; }
+            }
+            if (pref !== "normal" && isVirtual && t && t.getCapabilities) {      // 仮想カメラ → ズーム 2 倍で普通の画角に
+                try {
+                    const cap = t.getCapabilities();
+                    if (cap.zoom && cap.zoom.max >= 2) {
+                        s4ZoomOf.set(t, 2);   // ライト操作でもズーム 2 倍を保つ
+                        await t.applyConstraints({ advanced: [{ zoom: 2 }] });
+                    }
+                } catch (e) { console.warn("[27] ズーム設定失敗", e); }
+            }
+            if (isVirtual) s4HasMacro = true;
+            else { const id = await s4FindMacroCamera(); s4HasMacro = !!id; }
+            s4UpdateMacroToggle();
+            console.log("[27] カメラ: " + (label || "名前不明") + (pref === "normal" ? "（通常）" : isVirtual ? "（自動マクロ）" : "（自動マクロ非対応→通常）"));
+            return false;
+        }
         // ★ V15.6: CSV保存後に開くSlack DMグループ
         const SLACK_TEAM_ID = "T02F4QUA74M";
         const SLACK_CHANNEL_ID = "C0BKHM4P7EC"; // ★ V16.1: 送信先DMグループ変更
@@ -3057,23 +3188,34 @@
             html5QrCode = new Html5Qrcode("reader", { useBarCodeDetectorIfSupported: true });
             s2TuneDecoder(html5QrCode);   // ★ カメラ開発2
 
+            const camC = await s4VideoConstraints();   // ★ 竹内専用版 27: マクロ ON の時は自動マクロ用のカメラ、OFF は今までと同じ
             const config = {
                 fps: 30,
-                videoConstraints: { facingMode: "environment" },
+                videoConstraints: camC,
                 qrbox: (w, h) => {
                     return { width: w * 0.75, height: h * 0.75 };
                 }
             };
 
-            html5QrCode.start(
-                { facingMode: "environment" },
-                config,
-                (text) => {
-                    handleScannedText(text);
+            // ★ 竹内専用版 27: 起動の完了まで待つ。自動マクロのカメラで開けなければ今までのカメラで開き直す
+            let s4Reopen = false;
+            try {
+                try {
+                    await html5QrCode.start(camC, config, (text) => { handleScannedText(text); });
+                } catch (e1) {
+                    if (!camC.deviceId) throw e1;
+                    console.warn("[27] 自動マクロのカメラで開けないため今までのカメラで開きます", e1);
+                    try { await html5QrCode.stop(); } catch (e2) {}
+                    try { const rd = document.getElementById("reader"); if (rd) rd.innerHTML = ""; } catch (e2) {}
+                    html5QrCode = new Html5Qrcode("reader", { useBarCodeDetectorIfSupported: true });
+                    s2TuneDecoder(html5QrCode);
+                    config.videoConstraints = { facingMode: "environment" };
+                    await html5QrCode.start({ facingMode: "environment" }, config, (text) => { handleScannedText(text); });
                 }
-            ).then(() => {
-                setTimeout(checkTorchSupport, 500);
-            }).catch(e => console.error(e));
+                s4Reopen = await s4AfterStart("reader");
+                if (!s4Reopen) setTimeout(checkTorchSupport, 500);
+            } catch (e) { console.error(e); }
+            if (s4Reopen) setTimeout(() => { initScanner(); }, 50);   // 許可の後に自動マクロのカメラが見つかった → 1 回だけ開き直す
         }
 
         function getTorchButtons() {
